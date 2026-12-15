@@ -1,6 +1,5 @@
 import os
 from pathlib import Path
-from typing import Optional
 
 import torch
 import torch.nn.functional as F
@@ -39,10 +38,7 @@ class FakeNewsPredictor:
         except Exception:
             self.tokenizer = AutoTokenizer.from_pretrained(self.model_source)
 
-        model = AutoModelForSequenceClassification.from_pretrained(
-            self.model_source,
-            low_cpu_mem_usage=True,
-        )
+        model = AutoModelForSequenceClassification.from_pretrained(self.model_source)
         model.to(self.device)
         model.eval()
         self.model = model
