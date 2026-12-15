@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import Optional
 
 import torch
 import torch.nn.functional as F
@@ -22,25 +23,36 @@ class FakeNewsPredictor:
             raise ValueError("Aucune source de modèle spécifiée.")
 
         local_path = Path(model_source)
-        source = str(local_path) if local_path.exists() else model_source
-
-        self.model_source = source
+        self.model_source = str(local_path) if local_path.exists() else model_source
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.tokenizer = None
+        self.model = None
+
+    def _ensure_loaded(self) -> None:
+        if self.model is not None and self.tokenizer is not None:
+            return
 
         try:
-            self.tokenizer = AutoTokenizer.from_pretrained(source, use_fast=False)
+            self.tokenizer = AutoTokenizer.from_pretrained(
+                self.model_source, use_fast=False
+            )
         except Exception:
-            self.tokenizer = AutoTokenizer.from_pretrained(source)
+            self.tokenizer = AutoTokenizer.from_pretrained(self.model_source)
 
-        self.model = AutoModelForSequenceClassification.from_pretrained(source).to(
-            self.device
+        model = AutoModelForSequenceClassification.from_pretrained(
+            self.model_source,
+            low_cpu_mem_usage=True,
         )
-        self.model.eval()
+        model.to(self.device)
+        model.eval()
+        self.model = model
 
     def predict(self, text: str, max_length: int = 128) -> dict:
         cleaned_text = text.strip()
         if not cleaned_text:
             raise ValueError("Le texte à analyser ne peut pas être vide.")
+
+        self._ensure_loaded()
 
         inputs = self.tokenizer(
             cleaned_text,
@@ -54,7 +66,7 @@ class FakeNewsPredictor:
             outputs = self.model(**inputs)
             probs = F.softmax(outputs.logits, dim=-1).squeeze(0).cpu().tolist()
 
-        label_id = int(torch.tensor(probs).argmax().item())
+        label_id = 0 if probs[0] >= probs[1] else 1
         return {
             "prediction": LABELS[label_id],
             "label_id": label_id,
