@@ -1,0 +1,22 @@
+# Environnements virtuels et caches Python
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Poids de modèles et fichiers volumineux locaux
+*.bin
+*.safetensors
+*.pt
+*.pth
+*.h5
+*.onnx
+*.ckpt
+
+# Caches et artefacts locaux
+.cache/
+.pytest_cache/
+.ruff_cache/
+*.log
+.env
