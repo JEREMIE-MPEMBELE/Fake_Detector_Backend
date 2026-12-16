@@ -1,14 +1,16 @@
 import os
 from pathlib import Path
 
-import torch
-import torch.nn.functional as F
-from transformers import AutoModelForSequenceClassification, AutoTokenizer
+import numpy as np
+import onnxruntime as ort
+from huggingface_hub import hf_hub_download
+from transformers import AutoTokenizer
 
 DEFAULT_LOCAL_MODEL = str(
-    Path(__file__).resolve().parents[2] / "models" / "distilbert_fakenews"
+    Path(__file__).resolve().parents[2] / "models" / "distilbert_fakenews_onnx"
 )
-MODEL_ID = os.getenv("MODEL_ID", DEFAULT_LOCAL_MODEL)
+MODEL_ID = os.getenv("MODEL_ID", "Jeremie-ML-X/fake-detector-distilcamembert")
+ONNX_FILENAME = os.getenv("ONNX_FILENAME", "model_quantized.onnx")
 
 LABELS = {
     0: "Real",
@@ -16,19 +18,30 @@ LABELS = {
 }
 
 
+def _softmax(logits: np.ndarray) -> np.ndarray:
+    shifted = logits - np.max(logits, axis=-1, keepdims=True)
+    exp_vals = np.exp(shifted)
+    return exp_vals / np.sum(exp_vals, axis=-1, keepdims=True)
+
+
 class FakeNewsPredictor:
-    def __init__(self, model_source: str = MODEL_ID):
+    def __init__(
+        self,
+        model_source: str = MODEL_ID,
+        onnx_filename: str = ONNX_FILENAME,
+    ):
         if not model_source:
             raise ValueError("Aucune source de modèle spécifiée.")
 
         local_path = Path(model_source)
         self.model_source = str(local_path) if local_path.exists() else model_source
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.onnx_filename = onnx_filename
+        self.device = "cpu"
         self.tokenizer = None
-        self.model = None
+        self.session = None
 
     def _ensure_loaded(self) -> None:
-        if self.model is not None and self.tokenizer is not None:
+        if self.session is not None and self.tokenizer is not None:
             return
 
         try:
@@ -38,10 +51,24 @@ class FakeNewsPredictor:
         except Exception:
             self.tokenizer = AutoTokenizer.from_pretrained(self.model_source)
 
-        model = AutoModelForSequenceClassification.from_pretrained(self.model_source)
-        model.to(self.device)
-        model.eval()
-        self.model = model
+        local_candidate = Path(self.model_source) / self.onnx_filename
+        if local_candidate.exists():
+            onnx_model_path = str(local_candidate)
+        else:
+            onnx_model_path = hf_hub_download(
+                repo_id=self.model_source,
+                filename=self.onnx_filename,
+            )
+
+        sess_options = ort.SessionOptions()
+        sess_options.intra_op_num_threads = 1
+        sess_options.inter_op_num_threads = 1
+
+        self.session = ort.InferenceSession(
+            onnx_model_path,
+            sess_options=sess_options,
+            providers=["CPUExecutionProvider"],
+        )
 
     def predict(self, text: str, max_length: int = 128) -> dict:
         cleaned_text = text.strip()
@@ -50,25 +77,29 @@ class FakeNewsPredictor:
 
         self._ensure_loaded()
 
-        inputs = self.tokenizer(
+        encoded = self.tokenizer(
             cleaned_text,
-            return_tensors="pt",
+            return_tensors="np",
             truncation=True,
             padding=True,
             max_length=max_length,
-        ).to(self.device)
+        )
 
-        with torch.no_grad():
-            outputs = self.model(**inputs)
-            probs = F.softmax(outputs.logits, dim=-1).squeeze(0).cpu().tolist()
+        feed_dict = {
+            "input_ids": encoded["input_ids"].astype(np.int64),
+            "attention_mask": encoded["attention_mask"].astype(np.int64),
+        }
 
-        label_id = 0 if probs[0] >= probs[1] else 1
+        logits = self.session.run(["logits"], feed_dict)[0]
+        probs = _softmax(logits)[0]
+
+        label_id = int(np.argmax(probs))
         return {
             "prediction": LABELS[label_id],
             "label_id": label_id,
-            "confidence": round(probs[label_id], 4),
+            "confidence": round(float(probs[label_id]), 4),
             "probabilities": {
-                LABELS[0]: round(probs[0], 4),
-                LABELS[1]: round(probs[1], 4),
+                LABELS[0]: round(float(probs[0]), 4),
+                LABELS[1]: round(float(probs[1]), 4),
             },
         }
